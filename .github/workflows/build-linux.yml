@@ -1,0 +1,86 @@
+name: Build Linux
+
+on:
+  # 手動実行。Actionsタブの "Run workflow" ボタンから起動します。
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-linux.yml'
+
+env:
+  # build-windows.yml と同じ Skia リリースタグ(laf/misc/skia-tag.txt と一致)。
+  SKIA_RELEASE_TAG: m124-08a5439a6b
+  SKIA_ZIP_NAME: Skia-Linux-Release-x64.zip
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Aseprite (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y \
+            ninja-build clang libc++-dev libc++abi-dev \
+            libpixman-1-dev libfreetype6-dev libharfbuzz-dev zlib1g-dev \
+            libx11-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libgl1-mesa-dev libfontconfig1-dev
+
+      - name: Cache Skia
+        id: cache-skia
+        uses: actions/cache@v4
+        with:
+          path: ~/deps/skia
+          key: skia-${{ env.SKIA_RELEASE_TAG }}-linux-x64
+
+      - name: Download prebuilt Skia
+        if: steps.cache-skia.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/deps/skia
+          curl -fL -o ~/deps/skia.zip \
+            "https://github.com/aseprite/skia/releases/download/$SKIA_RELEASE_TAG/$SKIA_ZIP_NAME"
+          unzip -q ~/deps/skia.zip -d ~/deps/skia
+          rm ~/deps/skia.zip
+
+      - name: Configure (CMake)
+        env:
+          CC: clang
+          CXX: clang++
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS:STRING=-stdlib=libstdc++ \
+            -DCMAKE_EXE_LINKER_FLAGS:STRING=-stdlib=libstdc++ \
+            -DLAF_BACKEND=skia \
+            -DSKIA_DIR=$HOME/deps/skia \
+            -DSKIA_LIBRARY_DIR=$HOME/deps/skia/out/Release-x64 \
+            -DSKIA_LIBRARY=$HOME/deps/skia/out/Release-x64/libskia.a \
+            -DENABLE_OPENSSL=OFF
+
+      - name: Build
+        run: ninja aseprite
+        working-directory: build
+
+      - name: Package artifact
+        run: |
+          dist=dist/Aseprite
+          mkdir -p "$dist"
+          cp build/bin/aseprite "$dist/"
+          cp -r build/bin/data "$dist/data"
+          [ -f build/bin/icudtl.dat ] && cp build/bin/icudtl.dat "$dist/" || true
+          cp EULA.txt "$dist/" 2>/dev/null || true
+          tar -C dist -czf dist/Aseprite-linux-x64.tar.gz Aseprite
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aseprite-linux-x64
+          path: dist/Aseprite-linux-x64.tar.gz
+          retention-days: 365

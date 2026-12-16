@@ -1,0 +1,91 @@
+name: Build macOS
+
+on:
+  # 手動実行。Actionsタブの "Run workflow" ボタンから起動します。
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/build-macos.yml'
+
+env:
+  # build-windows.yml と同じ Skia リリースタグ(laf/misc/skia-tag.txt と一致)。
+  SKIA_RELEASE_TAG: m124-08a5439a6b
+
+jobs:
+  build:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Apple Silicon (M1/M2/M3...)
+          - arch: arm64
+            skia_arch: arm64
+            deployment_target: '11.0'
+            extra_flags: '-DPNG_ARM_NEON:STRING=on'
+          # Intel Mac (macos-latest は arm64 なのでクロスコンパイル)
+          - arch: x86_64
+            skia_arch: x64
+            deployment_target: '10.14'
+            extra_flags: ''
+
+    steps:
+      - name: Checkout Aseprite (with submodules)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Cache Skia
+        id: cache-skia
+        uses: actions/cache@v4
+        with:
+          path: ~/deps/skia
+          key: skia-${{ env.SKIA_RELEASE_TAG }}-macos-${{ matrix.skia_arch }}
+
+      - name: Download prebuilt Skia
+        if: steps.cache-skia.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/deps/skia
+          curl -fL -o ~/deps/skia.zip \
+            "https://github.com/aseprite/skia/releases/download/$SKIA_RELEASE_TAG/Skia-macOS-Release-${{ matrix.skia_arch }}.zip"
+          unzip -q ~/deps/skia.zip -d ~/deps/skia
+          rm ~/deps/skia.zip
+
+      - name: Configure (CMake)
+        run: |
+          cmake -B build -S . -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.arch }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=${{ matrix.deployment_target }} \
+            -DLAF_BACKEND=skia \
+            -DSKIA_DIR=$HOME/deps/skia \
+            -DSKIA_LIBRARY_DIR=$HOME/deps/skia/out/Release-${{ matrix.skia_arch }} \
+            -DSKIA_LIBRARY=$HOME/deps/skia/out/Release-${{ matrix.skia_arch }}/libskia.a \
+            -DENABLE_OPENSSL=OFF \
+            ${{ matrix.extra_flags }}
+
+      - name: Build
+        run: ninja aseprite
+        working-directory: build
+
+      - name: Package artifact
+        run: |
+          dist=dist/Aseprite
+          mkdir -p "$dist"
+          cp build/bin/aseprite "$dist/"
+          cp -r build/bin/data "$dist/data"
+          [ -f build/bin/icudtl.dat ] && cp build/bin/icudtl.dat "$dist/" || true
+          cp EULA.txt "$dist/" 2>/dev/null || true
+          (cd dist && zip -qr Aseprite-macos-${{ matrix.arch }}.zip Aseprite)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Aseprite-macos-${{ matrix.arch }}
+          path: dist/Aseprite-macos-${{ matrix.arch }}.zip
+          retention-days: 365
